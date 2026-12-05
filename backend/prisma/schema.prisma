@@ -1,0 +1,160 @@
+// QuizMaster - modèle de données
+// Jeu de quiz multijoueur temps réel
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+//  Catalogue : catégories, questions, réponses
+// ─────────────────────────────────────────────
+
+model Category {
+  id        String     @id @default(cuid())
+  key       String     @unique // ex: "cinema", "sport"
+  name      String // libellé affiché
+  color     String     @default("#6C5CE7") // couleur UI
+  icon      String     @default("❓") // emoji / nom d'icône
+  questions Question[]
+  createdAt DateTime   @default(now())
+}
+
+enum QuestionType {
+  SINGLE // une seule bonne réponse
+  MULTIPLE // plusieurs bonnes réponses possibles
+}
+
+model Question {
+  id           String        @id @default(cuid())
+  categoryId   String
+  category     Category      @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  text         String
+  type         QuestionType  @default(SINGLE)
+  mediaUrl     String? // image/son éventuel
+  timeLimitSec Int           @default(10) // temps imparti par défaut
+  points       Int           @default(1000) // points max (dégressif selon rapidité)
+  difficulty   Int           @default(1) // 1=facile .. 3=difficile
+  answers      Answer[]
+  createdAt    DateTime      @default(now())
+
+  @@index([categoryId])
+}
+
+model Answer {
+  id         String   @id @default(cuid())
+  questionId String
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  text       String
+  isCorrect  Boolean  @default(false)
+  position   Int      @default(0) // ordre d'affichage (0..5 → 6 boutons)
+
+  @@index([questionId])
+}
+
+// ─────────────────────────────────────────────
+//  Partie en direct : game, joueurs, réponses
+// ─────────────────────────────────────────────
+
+enum GameStatus {
+  LOBBY // attente des joueurs
+  INTRO // présentation du jeu diffusée
+  QUESTION // question affichée, chrono en cours
+  REVEAL // affichage des bonnes réponses
+  SCOREBOARD // scores intermédiaires
+  PODIUM // classement final
+  FINISHED
+}
+
+model Game {
+  id             String       @id @default(cuid())
+  pin            String       @unique // code à 6 chiffres pour rejoindre
+  status         GameStatus   @default(LOBBY)
+  // catégories retenues pour cette partie (clés)
+  categoryKeys   String[]     @default([])
+  questionOrder  String[]     @default([]) // ids des questions, dans l'ordre
+  currentIndex   Int          @default(-1) // index de la question courante
+  questionCount  Int          @default(10)
+  players        Player[]
+  answers        PlayerAnswer[]
+  powers         PlayerPower[]
+  createdAt      DateTime     @default(now())
+  startedAt      DateTime?
+  finishedAt     DateTime?
+}
+
+model Player {
+  id          String        @id @default(cuid())
+  gameId      String
+  game        Game          @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  nickname    String
+  avatar      String        @default("🙂")
+  score       Int           @default(0)
+  connected   Boolean       @default(true)
+  socketId    String?
+  answers     PlayerAnswer[]
+  powersOwned PlayerPower[]  @relation("PowerOwner")
+  powersAgainst PlayerPower[] @relation("PowerTarget")
+  joinedAt    DateTime      @default(now())
+
+  @@unique([gameId, nickname])
+  @@index([gameId])
+}
+
+model PlayerAnswer {
+  id            String   @id @default(cuid())
+  gameId        String
+  game          Game     @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  playerId      String
+  player        Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  questionId    String
+  questionIndex Int
+  answerIds     String[] // réponses sélectionnées
+  isCorrect     Boolean  @default(false)
+  responseMs    Int      @default(0) // temps de réponse en ms
+  pointsAwarded Int      @default(0) // points après pouvoirs
+  createdAt     DateTime @default(now())
+
+  @@unique([gameId, playerId, questionIndex])
+  @@index([gameId, questionIndex])
+}
+
+// ─────────────────────────────────────────────
+//  Pouvoirs
+// ─────────────────────────────────────────────
+
+enum PowerType {
+  STEAL_HALF // vole la moitié des points d'une cible
+  DOUBLE_POINTS // double ses propres points sur la question
+  HIDE_TWO // cache 2 mauvaises réponses à une cible
+  REDUCE_TIME // réduit le temps d'une cible à 5s
+}
+
+model Power {
+  id          String    @id @default(cuid())
+  key         PowerType @unique
+  name        String
+  description String
+  icon        String    @default("✨")
+  needsTarget Boolean   @default(false) // cible un autre joueur ?
+}
+
+model PlayerPower {
+  id            String    @id @default(cuid())
+  gameId        String
+  game          Game      @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  ownerId       String
+  owner         Player    @relation("PowerOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  targetId      String?
+  target        Player?   @relation("PowerTarget", fields: [targetId], references: [id], onDelete: SetNull)
+  type          PowerType
+  questionIndex Int // question sur laquelle le pouvoir s'applique
+  applied       Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+
+  @@index([gameId, questionIndex])
+}

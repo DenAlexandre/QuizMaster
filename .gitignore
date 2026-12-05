@@ -1,0 +1,20 @@
+# Dépendances
+node_modules/
+
+# Builds
+dist/
+build/
+.expo/
+web-build/
+
+# Env
+.env
+*.local
+
+# Logs
+*.log
+npm-debug.*
+
+# OS
+.DS_Store
+Thumbs.db

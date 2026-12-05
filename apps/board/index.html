@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuizMaster — Écran</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Connexion -->
+  <section id="screen-connect" class="screen active">
+    <div class="logo">🎯</div>
+    <h1>QuizMaster</h1>
+    <p class="muted">Écran de diffusion</p>
+    <div class="field">
+      <input id="server-url" value="http://localhost:3000" />
+      <input id="pin-input" placeholder="Code PIN de la partie" maxlength="6" />
+      <button id="btn-join">Connecter l'écran</button>
+    </div>
+    <p id="connect-status" class="muted"></p>
+  </section>
+
+  <!-- Lobby -->
+  <section id="screen-lobby" class="screen">
+    <h1>Rejoignez la partie !</h1>
+    <div class="pin-badge">PIN <strong id="lobby-pin">------</strong></div>
+    <p class="muted">En attente des joueurs…</p>
+    <div id="lobby-players" class="players-grid"></div>
+  </section>
+
+  <!-- Intro -->
+  <section id="screen-intro" class="screen">
+    <h1 id="intro-title">QuizMaster 🎯</h1>
+    <ul id="intro-rules" class="rules"></ul>
+  </section>
+
+  <!-- Question -->
+  <section id="screen-question" class="screen">
+    <div class="q-header">
+      <span id="q-category" class="chip">Catégorie</span>
+      <span id="q-progress" class="muted">1 / 10</span>
+      <div id="q-timer" class="timer">10</div>
+    </div>
+    <h1 id="q-text" class="question">Question ?</h1>
+    <div id="q-answers" class="answers-grid"></div>
+    <p id="q-multi" class="muted hidden">🔀 Plusieurs bonnes réponses possibles</p>
+  </section>
+
+  <!-- Reveal -->
+  <section id="screen-reveal" class="screen">
+    <h1>Résultats</h1>
+    <div id="reveal-answers" class="answers-grid"></div>
+    <div id="reveal-board" class="leaderboard"></div>
+  </section>
+
+  <!-- Scoreboard -->
+  <section id="screen-scoreboard" class="screen">
+    <h1>Classement</h1>
+    <div id="scoreboard-list" class="leaderboard big"></div>
+  </section>
+
+  <!-- Podium -->
+  <section id="screen-podium" class="screen">
+    <h1>🏆 Podium</h1>
+    <div id="podium" class="podium"></div>
+    <div id="podium-rest" class="leaderboard"></div>
+  </section>
+
+  <script src="http://localhost:3000/socket.io/socket.io.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
