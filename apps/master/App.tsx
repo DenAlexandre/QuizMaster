@@ -211,9 +211,9 @@ function QuestionControls({ m }: { m: ReturnType<typeof useMaster> }) {
           </View>
         ))}
       </View>
-      <Pressable style={styles.primaryBtn} onPress={m.reveal}>
-        <Text style={styles.primaryBtnText}>👁 Révéler les réponses</Text>
-      </Pressable>
+      <Text style={[styles.hint, { textAlign: 'center', marginTop: 16 }]}>
+        ⏳ Les résultats s’afficheront automatiquement à la fin du temps.
+      </Text>
     </>
   );
 }

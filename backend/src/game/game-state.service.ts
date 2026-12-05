@@ -67,6 +67,13 @@ interface Runtime {
   pendingPowers: PendingPower[];
   locked: boolean;
   timer?: NodeJS.Timeout;
+  revealTimer?: NodeJS.Timeout; // auto-révélation après la fin du temps
+  lastReveal?: {
+    index: number;
+    correctAnswerIds: string[];
+    distribution: Record<string, number>;
+    leaderboard: ReturnType<GameStateService['publicPlayers']>;
+  };
 }
 
 @Injectable()
@@ -95,6 +102,39 @@ export class GameStateService {
   private masterRoom(pin: string) {
     return `game:${pin}:master`;
   }
+  // Room personnelle d'un joueur : stable malgré les reconnexions de socket.
+  private playerRoom(pin: string, playerId: string) {
+    return `game:${pin}:p:${playerId}`;
+  }
+
+  // Vue personnalisée de la question courante pour un joueur (pouvoirs appliqués),
+  // ou null s'il n'y a pas de question en cours.
+  private buildQuestionView(rt: Runtime, playerId: string) {
+    const q = rt.current;
+    if (!q) return null;
+    const publicAnswers = q.answers.map((a) => ({
+      id: a.id,
+      text: a.text,
+      position: a.position,
+    }));
+    const hidden = rt.hiddenAnswers.get(playerId);
+    const effSec =
+      (rt.effectiveLimitMs.get(playerId) ?? q.timeLimitSec * 1000) / 1000;
+    return {
+      index: rt.currentIndex,
+      total: rt.questionOrder.length,
+      categoryName: q.categoryName,
+      categoryColor: q.categoryColor,
+      text: q.text,
+      type: q.type,
+      mediaUrl: q.mediaUrl ?? undefined,
+      answers: hidden
+        ? publicAnswers.filter((a) => !hidden.includes(a.id))
+        : publicAnswers,
+      hiddenAnswerIds: hidden,
+      effectiveTimeSec: effSec,
+    };
+  }
 
   private publicPlayers(rt: Runtime) {
     return [...rt.players.values()]
@@ -121,6 +161,76 @@ export class GameStateService {
       players: this.publicPlayers(rt),
       categoryKeys: rt.categoryKeys,
     });
+  }
+
+  // Vue complète de la question (master/board) : toutes les réponses, sans masquage.
+  private buildFullQuestionView(rt: Runtime) {
+    const q = rt.current;
+    if (!q) return null;
+    return {
+      index: rt.currentIndex,
+      total: rt.questionOrder.length,
+      categoryName: q.categoryName,
+      categoryColor: q.categoryColor,
+      text: q.text,
+      type: q.type,
+      mediaUrl: q.mediaUrl ?? undefined,
+      answers: q.answers.map((a) => ({ id: a.id, text: a.text, position: a.position })),
+      timeLimitSec: q.timeLimitSec,
+    };
+  }
+
+  private scoreRows(rt: Runtime) {
+    return this.publicPlayers(rt).map((player, i) => ({
+      player,
+      rank: i + 1,
+      lastGain: 0,
+    }));
+  }
+
+  private introPayload() {
+    return {
+      title: 'QuizMaster 🎯',
+      rules: [
+        'Réponds le plus vite possible : plus tu es rapide, plus tu marques.',
+        'Certaines questions ont plusieurs bonnes réponses !',
+        'Avant chaque question, choisis un pouvoir pour prendre l’avantage.',
+        '10 secondes par question. Prêt ?',
+      ],
+    };
+  }
+
+  /**
+   * (Re)synchronise un socket master/board : rejoint les rooms et renvoie
+   * l'état courant + l'écran correspondant à la phase en cours.
+   */
+  private syncControl(pin: string, socketId: string) {
+    const rt = this.get(pin);
+    this.server.in(socketId).socketsJoin([this.room(pin), this.masterRoom(pin)]);
+    this.server.in(socketId).emit('game:state', {
+      status: rt.status,
+      pin: rt.pin,
+      players: this.publicPlayers(rt),
+      categoryKeys: rt.categoryKeys,
+    });
+
+    if (rt.status === 'INTRO') {
+      this.server.in(socketId).emit('game:intro', this.introPayload());
+    } else if (rt.status === 'QUESTION' && rt.current && rt.questionStartedAt) {
+      const view = this.buildFullQuestionView(rt);
+      if (view) this.server.in(socketId).emit('game:question', view);
+      const remaining = Math.max(
+        0,
+        Math.ceil((rt.questionStartedAt + rt.current.timeLimitSec * 1000 - Date.now()) / 1000),
+      );
+      this.server.in(socketId).emit('game:tick', { index: rt.currentIndex, remainingSec: remaining });
+    } else if (rt.status === 'REVEAL' && rt.lastReveal) {
+      this.server.in(socketId).emit('game:reveal', rt.lastReveal);
+    } else if (rt.status === 'SCOREBOARD') {
+      this.server.in(socketId).emit('game:scoreboard', { rows: this.scoreRows(rt) });
+    } else if (rt.status === 'PODIUM') {
+      this.server.in(socketId).emit('game:podium', { rows: this.scoreRows(rt) });
+    }
   }
 
   private genPin(): string {
@@ -163,15 +273,20 @@ export class GameStateService {
   }
 
   setMasterSocket(pin: string, socketId: string) {
-    const rt = this.get(pin);
-    this.server.in(socketId).socketsJoin([this.room(pin), this.masterRoom(pin)]);
-    this.emitState(rt);
+    this.syncControl(pin, socketId);
   }
 
+  // Reconnexion du master : re-synchronise sans recréer de partie.
+  rejoinMaster(pin: string, socketId: string): { ok: boolean; error?: string } {
+    if (!this.runtimes.has(pin)) return { ok: false, error: 'Partie introuvable' };
+    this.syncControl(pin, socketId);
+    return { ok: true };
+  }
+
+  // (Re)connexion du board : idempotent, resynchronise l'écran courant.
   joinBoard(pin: string, socketId: string) {
-    const rt = this.get(pin);
-    this.server.in(socketId).socketsJoin([this.room(pin), this.masterRoom(pin)]);
-    this.emitState(rt);
+    if (!this.runtimes.has(pin)) return;
+    this.syncControl(pin, socketId);
   }
 
   async setCategories(pin: string, categoryKeys: string[]) {
@@ -221,10 +336,60 @@ export class GameStateService {
       inventory: ['STEAL_HALF', 'DOUBLE_POINTS', 'HIDE_TWO', 'REDUCE_TIME'],
     });
 
-    this.server.in(socketId).socketsJoin(this.room(pin));
+    this.server
+      .in(socketId)
+      .socketsJoin([this.room(pin), this.playerRoom(pin, player.id)]);
     this.emitPlayers(rt);
     this.logger.log(`Joueur "${name}" rejoint pin=${pin}`);
     return { playerId: player.id };
+  }
+
+  /**
+   * Reconnexion : réassocie un joueur existant à son nouveau socket,
+   * le remet dans les rooms et lui renvoie l'état courant (+ la question si en cours).
+   */
+  rejoinPlayer(
+    pin: string,
+    playerId: string,
+    socketId: string,
+  ): { ok: boolean; error?: string } {
+    const rt = this.runtimes.get(pin);
+    if (!rt) return { ok: false, error: 'Partie introuvable' };
+    const p = rt.players.get(playerId);
+    if (!p) return { ok: false, error: 'Joueur introuvable (partie terminée ?)' };
+
+    p.socketId = socketId;
+    p.connected = true;
+    this.server
+      .in(socketId)
+      .socketsJoin([this.room(pin), this.playerRoom(pin, playerId)]);
+
+    // État courant pour ce socket précis
+    this.server.in(socketId).emit('game:state', {
+      status: rt.status,
+      pin: rt.pin,
+      players: this.publicPlayers(rt),
+      categoryKeys: rt.categoryKeys,
+    });
+
+    // Si une question est en cours, on la renvoie (+ le temps restant)
+    if (rt.status === 'QUESTION' && rt.current && rt.questionStartedAt) {
+      const view = this.buildQuestionView(rt, playerId);
+      if (view) this.server.in(socketId).emit('game:question', view);
+      const limitMs =
+        rt.effectiveLimitMs.get(playerId) ?? rt.current.timeLimitSec * 1000;
+      const remaining = Math.max(
+        0,
+        Math.ceil((rt.questionStartedAt + limitMs - Date.now()) / 1000),
+      );
+      this.server
+        .in(socketId)
+        .emit('game:tick', { index: rt.currentIndex, remainingSec: remaining });
+    }
+
+    this.emitPlayers(rt);
+    this.logger.log(`Joueur "${p.nickname}" reconnecté pin=${pin}`);
+    return { ok: true };
   }
 
   grantPower(pin: string, ownerId: string, type: PowerType) {
@@ -362,6 +527,7 @@ export class GameStateService {
   async nextQuestion(pin: string) {
     const rt = this.get(pin);
     if (rt.timer) clearInterval(rt.timer);
+    if (rt.revealTimer) clearTimeout(rt.revealTimer);
 
     const nextIndex = rt.currentIndex + 1;
     if (nextIndex >= rt.questionOrder.length) {
@@ -399,34 +565,23 @@ export class GameStateService {
       if (pw.type === 'HIDE_TWO' && pw.targetId) {
         const toHide = [...wrongIds].sort(() => Math.random() - 0.5).slice(0, 2);
         rt.hiddenAnswers.set(pw.targetId, toHide);
-        const target = rt.players.get(pw.targetId);
         const owner = rt.players.get(pw.ownerId);
-        if (target?.socketId) {
-          this.server.in(target.socketId).emit('player:powerHit', {
-            type: 'HIDE_TWO',
-            byNickname: owner?.nickname ?? '?',
-          });
-        }
+        this.server.to(this.playerRoom(pin, pw.targetId)).emit('player:powerHit', {
+          type: 'HIDE_TWO',
+          byNickname: owner?.nickname ?? '?',
+        });
       }
       if (pw.type === 'REDUCE_TIME' && pw.targetId) {
-        const target = rt.players.get(pw.targetId);
         const owner = rt.players.get(pw.ownerId);
-        if (target?.socketId) {
-          this.server.in(target.socketId).emit('player:powerHit', {
-            type: 'REDUCE_TIME',
-            byNickname: owner?.nickname ?? '?',
-          });
-        }
+        this.server.to(this.playerRoom(pin, pw.targetId)).emit('player:powerHit', {
+          type: 'REDUCE_TIME',
+          byNickname: owner?.nickname ?? '?',
+        });
       }
     }
 
-    const publicAnswers = question.answers.map((a) => ({
-      id: a.id,
-      text: a.text,
-      position: a.position,
-    }));
-
-    const baseView = {
+    // Master / board : vue complète
+    this.server.to(this.masterRoom(pin)).emit('game:question', {
       index: nextIndex,
       total: rt.questionOrder.length,
       categoryName: question.categoryName,
@@ -434,26 +589,14 @@ export class GameStateService {
       text: question.text,
       type: question.type,
       mediaUrl: question.mediaUrl ?? undefined,
-      answers: publicAnswers,
+      answers: question.answers.map((a) => ({ id: a.id, text: a.text, position: a.position })),
       timeLimitSec: question.timeLimitSec,
-    };
+    });
 
-    // Master / board : vue complète
-    this.server.to(this.masterRoom(pin)).emit('game:question', baseView);
-
-    // Chaque joueur : vue personnalisée (pouvoirs appliqués)
+    // Chaque joueur : vue personnalisée (pouvoirs appliqués), via sa room perso
     for (const p of rt.players.values()) {
-      if (!p.socketId) continue;
-      const hidden = rt.hiddenAnswers.get(p.id);
-      const effSec = (rt.effectiveLimitMs.get(p.id) ?? question.timeLimitSec * 1000) / 1000;
-      this.server.in(p.socketId).emit('game:question', {
-        ...baseView,
-        answers: hidden
-          ? publicAnswers.filter((a) => !hidden.includes(a.id))
-          : publicAnswers,
-        hiddenAnswerIds: hidden,
-        effectiveTimeSec: effSec,
-      });
+      const view = this.buildQuestionView(rt, p.id);
+      if (view) this.server.to(this.playerRoom(pin, p.id)).emit('game:question', view);
     }
 
     rt.questionStartedAt = Date.now();
@@ -470,13 +613,27 @@ export class GameStateService {
         .to(this.room(pin))
         .emit('game:tick', { index: nextIndex, remainingSec: Math.max(0, remaining) });
       if (remaining <= 0) {
-        if (rt.timer) clearInterval(rt.timer);
-        rt.locked = true;
-        this.server
-          .to(this.room(pin))
-          .emit('game:lockAnswers', { index: nextIndex });
+        this.scheduleReveal(pin); // fin du temps → révélation automatique
       }
     }, 1000);
+  }
+
+  /**
+   * Verrouille les réponses puis révèle automatiquement après un court délai.
+   * Appelé quand le temps est écoulé OU que tous les joueurs ont répondu.
+   */
+  private scheduleReveal(pin: string) {
+    const rt = this.runtimes.get(pin);
+    if (!rt || rt.locked) return; // déjà verrouillé → on ne planifie qu'une fois
+    if (rt.timer) clearInterval(rt.timer);
+    rt.locked = true;
+    this.server
+      .to(this.room(pin))
+      .emit('game:lockAnswers', { index: rt.currentIndex });
+    if (rt.revealTimer) clearTimeout(rt.revealTimer);
+    rt.revealTimer = setTimeout(() => {
+      this.reveal(pin).catch((e) => this.logger.error(e));
+    }, 1200);
   }
 
   submitAnswer(pin: string, playerId: string, answerIds: string[]) {
@@ -506,13 +663,9 @@ export class GameStateService {
       rawPoints,
     });
 
-    // Tous les joueurs ont répondu → verrouille tôt
+    // Tous les joueurs ont répondu → verrouille et révèle automatiquement
     if (rt.submitted.size >= rt.players.size && rt.players.size > 0) {
-      if (rt.timer) clearInterval(rt.timer);
-      rt.locked = true;
-      this.server
-        .to(this.room(pin))
-        .emit('game:lockAnswers', { index: rt.currentIndex });
+      this.scheduleReveal(pin);
     }
     return { received: true, index: rt.currentIndex };
   }
@@ -520,7 +673,9 @@ export class GameStateService {
   async reveal(pin: string) {
     const rt = this.get(pin);
     if (!rt.current) return;
+    if (rt.status === 'REVEAL') return; // évite une double révélation (scores doublés)
     if (rt.timer) clearInterval(rt.timer);
+    if (rt.revealTimer) clearTimeout(rt.revealTimer);
     rt.status = 'REVEAL';
     const index = rt.currentIndex;
     const powers = rt.pendingPowers.filter((pp) => pp.questionIndex === index);
@@ -551,12 +706,10 @@ export class GameStateService {
       const stolen = Math.floor(target.score / 2);
       target.score -= stolen;
       owner.score += stolen;
-      if (target.socketId) {
-        this.server.in(target.socketId).emit('player:powerHit', {
-          type: 'STEAL_HALF',
-          byNickname: owner.nickname,
-        });
-      }
+      this.server.to(this.playerRoom(pin, target.id)).emit('player:powerHit', {
+        type: 'STEAL_HALF',
+        byNickname: owner.nickname,
+      });
     }
 
     // 3) Persistance (historique)
@@ -609,12 +762,13 @@ export class GameStateService {
       .filter((a) => a.isCorrect)
       .map((a) => a.id);
 
-    this.server.to(this.room(pin)).emit('game:reveal', {
+    rt.lastReveal = {
       index,
       correctAnswerIds,
       distribution,
       leaderboard: this.publicPlayers(rt),
-    });
+    };
+    this.server.to(this.room(pin)).emit('game:reveal', rt.lastReveal);
     this.emitState(rt);
   }
 

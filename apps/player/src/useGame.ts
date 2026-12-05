@@ -37,17 +37,32 @@ const initial: GameState = {
 export function useGame() {
   const socketRef = useRef<Socket | null>(null);
   const pinRef = useRef<string>('');
+  const playerIdRef = useRef<string | null>(null);
   const [state, setState] = useState<GameState>(initial);
   const patch = (p: Partial<GameState>) => setState((s) => ({ ...s, ...p }));
 
   const connect = useCallback(
     (url: string, pin: string, nickname: string, avatar: string) => {
       pinRef.current = pin;
-      const socket = io(url, { transports: ['websocket'] });
+      // reconnexion auto (coupure réseau, mise en veille…)
+      const socket = io(url, {
+        transports: ['websocket'],
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 800,
+      });
       socketRef.current = socket;
 
       socket.on('connect', () => {
         patch({ connected: true, error: null });
+        if (playerIdRef.current) {
+          // RE-connexion : on réassocie le joueur existant (sans recréer)
+          socket.emit('player:rejoin', {
+            pin,
+            playerId: playerIdRef.current,
+          });
+          return;
+        }
         socket.emit(
           'player:join',
           { pin, nickname, avatar },
@@ -56,6 +71,7 @@ export function useGame() {
               patch({ error: res.error });
               socket.disconnect();
             } else {
+              playerIdRef.current = res.playerId;
               patch({ playerId: res.playerId, status: 'LOBBY' });
             }
           },

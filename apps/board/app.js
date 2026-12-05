@@ -22,8 +22,14 @@ function connect() {
     $('connect-status').textContent = 'Entrez un PIN.';
     return;
   }
-  socket = io(url, { transports: ['websocket'] });
+  socket = io(url, {
+    transports: ['websocket'],
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 800,
+  });
 
+  // Ré-émis à chaque (re)connexion → l'écran récupère l'état courant.
   socket.on('connect', () => {
     $('connect-status').textContent = 'Connecté, inscription de l’écran…';
     socket.emit('board:join', { pin: currentPin });

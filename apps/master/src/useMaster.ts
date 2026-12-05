@@ -34,11 +34,21 @@ export function useMaster() {
 
   const createGame = useCallback(
     (url: string, questionCount: number, categoryKeys: string[]) => {
-      const socket = io(url, { transports: ['websocket'] });
+      const socket = io(url, {
+        transports: ['websocket'],
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 800,
+      });
       socketRef.current = socket;
 
       socket.on('connect', () => {
         patch({ connected: true, url, error: null });
+        if (pinRef.current) {
+          // RE-connexion : on re-synchronise sans recréer de partie
+          socket.emit('master:rejoin', { pin: pinRef.current });
+          return;
+        }
         socket.emit(
           'master:create',
           { questionCount, categoryKeys },

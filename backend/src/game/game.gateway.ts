@@ -44,6 +44,14 @@ export class GameGateway implements OnGatewayInit, OnGatewayDisconnect {
     return res; // ack
   }
 
+  @SubscribeMessage('master:rejoin')
+  onMasterRejoin(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: { pin: string },
+  ) {
+    return this.game.rejoinMaster(payload.pin, client.id);
+  }
+
   @SubscribeMessage('master:setCategories')
   async onSetCategories(
     @MessageBody() payload: { pin: string; categoryKeys: string[] },
@@ -118,6 +126,14 @@ export class GameGateway implements OnGatewayInit, OnGatewayDisconnect {
       payload.avatar,
       client.id,
     );
+  }
+
+  @SubscribeMessage('player:rejoin')
+  onPlayerRejoin(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: { pin: string; playerId: string },
+  ) {
+    return this.game.rejoinPlayer(payload.pin, payload.playerId, client.id);
   }
 
   @SubscribeMessage('player:choosePower')
