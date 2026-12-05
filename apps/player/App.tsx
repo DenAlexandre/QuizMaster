@@ -221,9 +221,11 @@ function QuestionScreen({
   const toggle = (id: string) => {
     if (state.answerLocked) return;
     if (multiple) {
+      // plusieurs réponses : on accumule / retire
       setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
     } else {
-      onSubmit([id]); // réponse simple = envoi immédiat
+      // réponse unique : on (dé)sélectionne, SANS envoyer tout de suite
+      setSelected((s) => (s.includes(id) ? [] : [id]));
     }
   };
 
@@ -271,15 +273,13 @@ function QuestionScreen({
         })}
       </View>
 
-      {multiple && (
-        <Pressable
-          style={[styles.primaryBtn, selected.length === 0 && styles.btnDisabled]}
-          disabled={selected.length === 0}
-          onPress={() => onSubmit(selected)}
-        >
-          <Text style={styles.primaryBtnText}>Valider ma réponse</Text>
-        </Pressable>
-      )}
+      <Pressable
+        style={[styles.primaryBtn, selected.length === 0 && styles.btnDisabled]}
+        disabled={selected.length === 0}
+        onPress={() => onSubmit(selected)}
+      >
+        <Text style={styles.primaryBtnText}>Valider ma réponse</Text>
+      </Pressable>
     </View>
   );
 }
