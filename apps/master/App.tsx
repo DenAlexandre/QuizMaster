@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -12,9 +12,9 @@ import { useMaster, useCategories } from './src/useMaster';
 import { theme } from './src/theme';
 import { Category, POWERS, PowerType, PublicPlayer } from './src/types';
 
-// IP LAN de la machine qui héberge le backend (pour l'accès depuis un téléphone).
-// En web/local, remplace par http://localhost:3000.
-const DEFAULT_URL = 'http://192.168.1.89:3000';
+// Serveur de production (exposé via Cloudflare Tunnel).
+// En dev local : http://localhost:3000 ; sur tél en LAN : http://<IP_PC>:3000.
+const DEFAULT_URL = 'https://quizmaster.geekinfo.org';
 
 export default function App() {
   const m = useMaster();
@@ -42,7 +42,16 @@ function SetupScreen({
   const [url, setUrl] = useState(DEFAULT_URL);
   const [count, setCount] = useState('10');
   const [selected, setSelected] = useState<string[]>([]);
+  const [initialized, setInitialized] = useState(false);
   const cats: Category[] = useCategories(url, true);
+
+  // Par défaut : toutes les catégories incluses (cochées) dès leur chargement.
+  useEffect(() => {
+    if (!initialized && cats.length > 0) {
+      setSelected(cats.map((c) => c.key));
+      setInitialized(true);
+    }
+  }, [cats, initialized]);
 
   const toggle = (key: string) =>
     setSelected((s) => (s.includes(key) ? s.filter((k) => k !== key) : [...s, key]));
@@ -64,7 +73,7 @@ function SetupScreen({
       />
 
       <Text style={styles.label}>Catégories à inclure</Text>
-      <Text style={styles.hint}>Aucune sélection = toutes les catégories</Text>
+      <Text style={styles.hint}>Toutes incluses par défaut — décoche pour exclure</Text>
       <View style={styles.catGrid}>
         {cats.map((c) => {
           const on = selected.includes(c.key);
@@ -113,6 +122,7 @@ function ControlScreen({ m }: { m: ReturnType<typeof useMaster> }) {
       </Text>
 
       {state.status === 'LOBBY' && <LobbyControls m={m} />}
+      {state.status === 'INTRO' && <IntroControls m={m} />}
       {(state.status === 'QUESTION') && <QuestionControls m={m} />}
       {(state.status === 'REVEAL' || state.status === 'SCOREBOARD') && (
         <MidGameControls m={m} />
@@ -160,6 +170,21 @@ function LobbyControls({ m }: { m: ReturnType<typeof useMaster> }) {
         onPress={m.start}
       >
         <Text style={styles.primaryBtnText}>▶ Lancer la partie</Text>
+      </Pressable>
+    </>
+  );
+}
+
+function IntroControls({ m }: { m: ReturnType<typeof useMaster> }) {
+  return (
+    <>
+      <Text style={styles.h2}>Présentation diffusée</Text>
+      <Text style={styles.hint}>
+        Les joueurs et l’écran voient les règles. Lance la 1ʳᵉ question quand tu es prêt.
+      </Text>
+      <PlayersList players={m.state.players} />
+      <Pressable style={styles.primaryBtn} onPress={m.nextQuestion}>
+        <Text style={styles.primaryBtnText}>▶ Première question</Text>
       </Pressable>
     </>
   );

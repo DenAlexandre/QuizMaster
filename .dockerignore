@@ -1,0 +1,10 @@
+# Contexte de build Docker (racine). Évite de copier les artefacts lourds/locaux.
+**/node_modules
+**/dist
+**/.expo
+**/android
+**/ios
+**/build
+backend/.env
+.git
+*.log

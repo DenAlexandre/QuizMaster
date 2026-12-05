@@ -1,10 +1,21 @@
 # Déploiement — `quizmaster.geekinfo.org`
 
-Déploiement du backend QuizMaster sur un serveur Linux, en **Docker**, géré via
-**Portainer**. La stack contient **uniquement `db` + `backend`** : le tunnel
-Cloudflare (`cloudflared`) est un **service géré à part** sur le serveur. Il route
-`https://quizmaster.geekinfo.org` vers le backend, publié sur le **port 4002** de
-l'hôte.
+Déploiement de QuizMaster sur un serveur Linux, en **Docker**, géré via
+**Portainer**. La stack est minimale : **`db` + `backend`**. Le backend sert à la
+fois l'**API / Socket.IO** et les **3 fronts web** (board, master, player) en
+statique, **choisis selon le sous-domaine** — donc **pas de nginx**. Le tunnel
+Cloudflare (`cloudflared`), géré à part, route **tous** les sous-domaines vers le
+backend publié sur le **port 4002** de l'hôte.
+
+| Sous-domaine | Servi par le backend |
+|--------------|----------------------|
+| `quizmaster.geekinfo.org` | API REST + Socket.IO |
+| `quizmaster-board.geekinfo.org` | écran (board) |
+| `quizmaster-master.geekinfo.org` | animateur (master) |
+| `quizmaster-player.geekinfo.org` | joueur (player) |
+
+> Tous pointent vers le **même** service `backend:4002`. Le backend renvoie le bon
+> front selon le `Host` (variables `BOARD_HOST` / `MASTER_HOST` / `PLAYER_HOST`).
 
 ## Vue d'ensemble
 
@@ -12,81 +23,77 @@ l'hôte.
                  Internet (HTTPS/WSS)
                         │
              ┌──────────▼───────────┐
-             │   Cloudflare Edge     │  TLS + DNS (quizmaster.geekinfo.org)
+             │   Cloudflare Edge     │  TLS + DNS (*.geekinfo.org)
              └──────────┬───────────┘
                         │  tunnel chiffré (sortant)
    ┌────────────────────▼───────────────────────────────┐  Serveur Linux + Docker
-   │  ┌───────────────┐                                  │
-   │  │  cloudflared  │  (service géré À PART)            │
-   │  └───────┬───────┘                                  │
-   │          │  http://<serveur>:4002                   │
-   │  ┌───────▼────────────┐        ┌──────┐             │
-   │  │ quizmaster-backend │───────▶│  db  │             │
-   │  │  (publié :4002)    │        │  pg  │             │
-   │  └────────────────────┘        └──────┘             │
-   │        stack "quizmaster" (db + backend)            │
+   │  ┌───────────────┐   4 sous-domaines → un seul port │
+   │  │  cloudflared  │──────────────┐                   │
+   │  └───────────────┘              │ http://<srv>:4002 │
+   │                        ┌────────▼────────┐  ┌──────┐│
+   │                        │ backend :4002   │─▶│  db  ││
+   │                        │ API + fronts    │  │  pg  ││
+   │                        │ (public/board,  │  └──────┘│
+   │                        │  master,player) │          │
+   │                        └─────────────────┘          │
+   │                 stack "quizmaster" (db + backend)   │
    └──────────────────────────────────────────────────────┘
 ```
 
-- **cloudflared** (déjà déployé, hors de cette stack) → route
-  `quizmaster.geekinfo.org` vers `http://<serveur>:4002`.
-- **backend** (NestJS) écoute sur **4002**, publié sur l'hôte. Sert l'**API REST**,
-  le **Socket.IO** (temps réel) et le client `socket.io.js`.
-- **db** PostgreSQL, joint en interne par le backend (`db:5432`), données dans un
-  volume Docker. **Aucun port db publié.**
-- **TLS** assuré par Cloudflare au bord → le backend reste en HTTP en interne.
-- **WebSocket** supporté nativement par Cloudflare Tunnel (rien à configurer).
+- **cloudflared** (déjà déployé, hors stack) → route chaque sous-domaine vers
+  `http://<serveur>:4002`.
+- **backend** (NestJS) écoute sur **4002** : API REST, Socket.IO, et sert les
+  fronts statiques (`public/<role>`) selon le Host.
+- **db** PostgreSQL, joint en interne (`db:5432`), volume Docker. **Aucun port publié.**
+- **TLS** assuré par Cloudflare ; **WebSocket** supporté nativement.
 
 ## Prérequis
 
 - Un serveur Linux avec **Docker** + **Portainer**.
-- Le domaine **`geekinfo.org`** géré dans un compte **Cloudflare** (DNS actif).
-- Un **tunnel Cloudflare + service cloudflared déjà en place** sur le serveur
-  (géré indépendamment de cette stack).
-- L'image backend sur un registre — par défaut
+- Le domaine **`geekinfo.org`** géré dans Cloudflare (DNS actif).
+- Un **tunnel Cloudflare + service cloudflared déjà en place** (géré à part).
+- L'image backend (qui **embarque les 3 fronts**) sur un registre — par défaut
   `ghcr.io/denalexandre/quizmaster-backend:latest`, produite par le workflow
-  GitHub **« Build Backend »** (`push_image = true`). Voir *Alternative sans
-  registre* plus bas.
+  GitHub **« Build Backend »**.
 
 ---
 
-## Étape 1 — Image du backend
+## Étape 1 — Image du backend (+ fronts)
 
-Depuis GitHub : onglet **Actions → Build Backend → Run workflow**, cocher
-**`push_image`**. L'image est publiée sur
-`ghcr.io/denalexandre/quizmaster-backend:latest`.
+GitHub → **Actions → Build Backend → Run workflow**, cocher **`push_image`**.
+L'image construite (via `deploy/backend-fronts.Dockerfile`) contient le backend
+**et** les 3 fronts, et est poussée sur `ghcr.io/denalexandre/quizmaster-backend:latest`.
 
 > **Visibilité GHCR** : par défaut le *package* est privé. Le plus simple est de
-> le passer en **Public** (GitHub → Packages → quizmaster-backend → Package
-> settings → Change visibility). Sinon, voir *Dépannage → GHCR privé*.
+> le passer en **Public**. Sinon voir *Dépannage → GHCR privé*.
 
-**Alternative sans registre** : dans `deploy/quizmaster.prod.yml`, remplacer la
-ligne `image: ghcr.io/...` par `build: ../backend` et déployer la stack via la
-méthode **Repository** de Portainer (le serveur construit l'image depuis le dépôt).
+**Alternative sans registre** : remplacer dans le compose
+`image: ghcr.io/...` par
+`build: { context: .., dockerfile: deploy/backend-fronts.Dockerfile }`
+et déployer via la méthode **Repository** de Portainer.
 
 ---
 
 ## Étape 2 — Déployer la stack dans Portainer
 
 1. **Stacks → Add stack**, nom : `quizmaster`.
-2. Choisir la source du compose :
-   - **Web editor** : coller le contenu de **`deploy/quizmaster.prod.yml`**
-     (db + backend uniquement).
-   - **Repository** (dépôt Git) : régler impérativement le champ
-     **« Compose path »** sur **`deploy/quizmaster.prod.yml`**.
-     > ⚠️ Ne pas laisser `docker-compose.yml` (racine) : c'est le compose de
-     > **dev**, il publie le port 5432 et provoque l'erreur
-     > *« port 5432 is already allocated »* sur le serveur.
-3. **Environment variables** → ajouter :
+2. **Web editor** : coller le contenu de **`deploy/quizmaster.prod.yml`**.
+   *(La stack est images-only — pas besoin de la méthode Repository.)*
+   > ⚠️ Ne pas utiliser `docker-compose.yml` (racine) : c'est le compose de **dev**,
+   > il publie le port 5432 → erreur *« port 5432 is already allocated »*.
+3. **Environment variables** :
    | Variable | Valeur |
    |----------|--------|
    | `POSTGRES_PASSWORD` | un mot de passe fort (alphanumérique) |
    | `POSTGRES_USER` | *(optionnel, défaut `quiz`)* |
    | `POSTGRES_DB` | *(optionnel, défaut `quizmaster`)* |
+
+   > Les sous-domaines des fronts sont pré-réglés dans le compose
+   > (`BOARD_HOST` / `MASTER_HOST` / `PLAYER_HOST`). Les modifier là si tu utilises
+   > d'autres noms.
 4. **Deploy the stack**.
 
-Au démarrage, le backend applique automatiquement les migrations Prisma
-(`prisma migrate deploy`) puis écoute sur `:4002`.
+Au démarrage, le backend applique les migrations Prisma puis écoute sur `:4002`.
 
 ### Vérification locale (sur le serveur)
 ```sh
@@ -96,70 +103,55 @@ curl http://localhost:4002/api/categories  # [] tant que le seed n'est pas fait
 
 ---
 
-## Étape 3 — Router le tunnel existant vers le backend
+## Étape 3 — Router les sous-domaines via le tunnel
 
-Dans ton tunnel Cloudflare déjà en place :
-**Zero Trust → Networks → Tunnels → (ton tunnel) → Public Hostnames → Add a
-public hostname** :
-- **Subdomain** : `quizmaster`
-- **Domain** : `geekinfo.org`
-- **Type** : `HTTP`
-- **URL** : `<serveur>:4002` — l'adresse à laquelle le backend est publié, selon
-  comment tourne ton cloudflared :
-  - cloudflared en **réseau host** → `localhost:4002`
-  - cloudflared en **conteneur bridge** → `host.docker.internal:4002`
-    *(ajouter `extra_hosts: ["host.docker.internal:host-gateway"]` au service
-    cloudflared si besoin)*, ou directement l'**IP du serveur** `IP_SERVEUR:4002`
-- *(Additional application settings → le WebSocket est actif par défaut.)*
+Dans ton tunnel Cloudflare, ajouter **4 public hostnames**, tous vers la **même
+URL** `<serveur>:4002` (selon le mode de ton cloudflared : `localhost:4002`,
+`host.docker.internal:4002`, ou `IP_SERVEUR:4002`) :
 
-**Save** → Cloudflare crée l'enregistrement DNS `quizmaster.geekinfo.org`.
+| Public hostname | Type | URL (service) |
+|-----------------|------|---------------|
+| `quizmaster.geekinfo.org` | HTTP | `<serveur>:4002` |
+| `quizmaster-board.geekinfo.org` | HTTP | `<serveur>:4002` |
+| `quizmaster-master.geekinfo.org` | HTTP | `<serveur>:4002` |
+| `quizmaster-player.geekinfo.org` | HTTP | `<serveur>:4002` |
+
+*(WebSocket actif par défaut.)* Cloudflare crée les DNS automatiquement.
 
 ### Vérification publique
 - `https://quizmaster.geekinfo.org/health` → `{"status":"ok",...}`
+- `https://quizmaster-board…` / `-master…` / `-player…` → les fronts s'affichent
 
 ---
 
 ## Étape 4 — Charger les questions d'exemple (seed)
 
-Une seule fois, après le premier déploiement. Dans Portainer :
-**Containers → `quizmaster-backend` → Console → Connect (`/bin/sh`)**, puis :
+Une seule fois. Portainer → **Containers → `quizmaster-backend` → Console →
+Connect (`/bin/sh`)** :
 
 ```sh
 npm run seed
 ```
 
-*(Équivalent CLI : `docker exec -it quizmaster-backend npm run seed`.)*
+*(Équivalent : `docker exec -it quizmaster-backend npm run seed`.)*
 
 ---
 
-## Étape 5 — Pointer les apps vers le domaine
+## Étape 5 — Apps natives (optionnel)
 
-Les apps mobiles embarquent l'URL du serveur. Pour la prod, remplacer dans
-`apps/player/App.tsx` **et** `apps/master/App.tsx` :
-
-```ts
-const DEFAULT_URL = 'https://quizmaster.geekinfo.org';
-```
-
-Puis régénérer les APK (voir `scripts/eas-build.*` ou le build local décrit dans
-le README). Les joueurs n'ont alors plus rien à saisir comme serveur.
-
-**Écran (board)** : l'écran de diffusion (`apps/board`) se connecte au serveur
-saisi à l'ouverture. Pour l'utiliser avec la prod :
-- soit l'ouvrir en local et saisir `https://quizmaster.geekinfo.org` ;
-- soit l'héberger (Cloudflare Pages, Netlify…) en remplaçant dans
-  `apps/board/index.html` la source du script par
-  `https://quizmaster.geekinfo.org/socket.io/socket.io.js`.
+Les fronts web sont servis par le serveur. Pour des **APK natifs**, `DEFAULT_URL`
+dans `apps/player/App.tsx` et `apps/master/App.tsx` vaut déjà
+`https://quizmaster.geekinfo.org` ; régénérer les APK (`scripts/eas-build.*` ou
+build local du README).
 
 ---
 
 ## Mises à jour
 
-Nouvelle version du backend → relancer le workflow **Build Backend**
-(`push_image`), puis dans Portainer : **Stacks → quizmaster → Update the stack**
-en cochant **Re-pull image**. Les migrations s'appliquent au redémarrage.
-
-Les données (PostgreSQL) sont préservées dans le volume `quizmaster-db`.
+Nouvelle version → relancer le workflow **Build Backend** (`push_image`), puis
+Portainer : **Stacks → quizmaster → Update the stack** en cochant **Re-pull image**.
+Les migrations s'appliquent au redémarrage. Les données sont préservées dans le
+volume `quizmaster-db`.
 
 ---
 
@@ -167,16 +159,18 @@ Les données (PostgreSQL) sont préservées dans le volume `quizmaster-db`.
 
 | Symptôme | Cause probable / solution |
 |----------|---------------------------|
-| **Error 1033 / 502** sur le domaine | cloudflared ne joint pas le backend : vérifier l'URL du public hostname (`localhost:4002` / `host.docker.internal:4002` / `IP_SERVEUR:4002` selon le mode) et que `curl http://localhost:4002/health` répond sur le serveur. |
-| **`port is already allocated` (4002)** | Un autre service utilise déjà 4002 : changer le mapping hôte, ex. `ports: ["4012:4002"]`, et pointer le tunnel sur `:4012`. |
-| **Le temps réel ne marche pas** (lobby vide) | WebSocket : public hostname en `HTTP` (pas TCP). Cloudflare gère le WSS automatiquement. |
-| **`manifest unknown` / pull refusé** | GHCR privé : rendre le package public, **ou** ajouter dans Portainer **Registries** un registre `ghcr.io` avec un **PAT** (scope `read:packages`), **ou** `docker login ghcr.io` sur l'hôte. |
-| **`relation ... does not exist`** | Migrations non appliquées : vérifier que la commande backend contient `prisma migrate deploy` (déjà le cas dans la stack). |
+| **Error 1033 / 502** | cloudflared ne joint pas le backend : vérifier l'URL des public hostnames (`localhost:4002` / `host.docker.internal:4002` / `IP_SERVEUR:4002`) et que `curl http://localhost:4002/health` répond. |
+| **Un sous-domaine de front renvoie l'API (ou 404)** | Le `Host` ne correspond pas : vérifier que `BOARD_HOST`/`MASTER_HOST`/`PLAYER_HOST` = exactement les hostnames publics, et que cloudflared ne réécrit pas le Host. |
+| **`port is already allocated` (4002)** | Autre service sur 4002 : changer le mapping, ex. `ports: ["4012:4002"]`, et pointer le tunnel sur `:4012`. |
+| **Le temps réel ne marche pas** | WebSocket : public hostname en `HTTP` (pas TCP). Cloudflare gère le WSS. |
+| **`manifest unknown` / pull refusé** | GHCR privé : rendre le package public, **ou** registre `ghcr.io` + PAT (`read:packages`) dans Portainer, **ou** `docker login ghcr.io`. |
+| **`relation ... does not exist`** | Migrations non appliquées : la commande backend contient bien `prisma migrate deploy`. |
 
 ---
 
 ## Fichiers liés
-- `deploy/quizmaster.prod.yml` — la stack (db + backend ; pas de cloudflared)
+- `deploy/quizmaster.prod.yml` — la stack (db + backend)
+- `deploy/backend-fronts.Dockerfile` — image prod : backend + 3 fronts statiques
 - `deploy/.env.example` — variables d'environnement
-- `.github/workflows/build-backend.yml` — construit/pousse l'image backend
-- `backend/Dockerfile` — image du backend
+- `.github/workflows/build-backend.yml` — construit/pousse l'image
+- `backend/Dockerfile` — image backend seule (dev)

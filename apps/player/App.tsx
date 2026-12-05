@@ -12,9 +12,9 @@ import { useGame } from './src/useGame';
 import { theme } from './src/theme';
 import { POWERS, PowerType, PublicPlayer } from './src/types';
 
-// IP LAN de la machine qui héberge le backend (pour l'accès depuis un téléphone).
-// En web/local, remplace par http://localhost:3000.
-const DEFAULT_URL = 'http://192.168.1.89:3000';
+// Serveur de production (exposé via Cloudflare Tunnel).
+// En dev local : http://localhost:3000 ; sur tél en LAN : http://<IP_PC>:3000.
+const DEFAULT_URL = 'https://quizmaster.geekinfo.org';
 const AVATARS = ['🙂', '😎', '🦊', '🐸', '🦄', '🐙', '🤖', '👽', '🐼', '🦁'];
 
 export default function App() {
