@@ -1,0 +1,54 @@
+# QuizMaster — stack de PRODUCTION pour Portainer
+# Expose https://quizmaster.geekinfo.org via Cloudflare Tunnel.
+# Aucun port n'est publié sur le serveur : cloudflared établit une connexion
+# sortante vers Cloudflare et route le trafic vers le backend sur le réseau Docker.
+#
+# Variables à définir dans Portainer (onglet "Environment variables") :
+#   POSTGRES_PASSWORD   (obligatoire)
+#   TUNNEL_TOKEN        (obligatoire — jeton du tunnel Cloudflare)
+#   POSTGRES_USER       (optionnel, défaut: quiz)
+#   POSTGRES_DB         (optionnel, défaut: quizmaster)
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-quiz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requis}
+      POSTGRES_DB: ${POSTGRES_DB:-quizmaster}
+    volumes:
+      - quizmaster-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quiz} -d ${POSTGRES_DB:-quizmaster}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    # Image produite par le workflow GitHub "Build Backend" (push_image = true).
+    # Alternative sans registre : remplacer par  build: ../backend
+    image: ghcr.io/denalexandre/quizmaster-backend:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-quiz}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-quizmaster}?schema=public
+      PORT: "8088" # port d'écoute en production
+    # Applique les migrations Prisma au démarrage puis lance l'API.
+    command: sh -c "npx prisma migrate deploy && npm run start:prod"
+    expose:
+      - "8088" # interne au réseau Docker uniquement
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?TUNNEL_TOKEN requis}
+    depends_on:
+      - backend
+
+volumes:
+  quizmaster-db:
