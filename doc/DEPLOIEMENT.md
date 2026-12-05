@@ -1,22 +1,18 @@
 # Déploiement — `quizmaster.geekinfo.org`
 
 Déploiement de QuizMaster sur un serveur Linux, en **Docker**, géré via
-**Portainer**. La stack est minimale : **`db` + `backend`**. Le backend sert à la
-fois l'**API / Socket.IO** et les **3 fronts web** (board, master, player) en
-statique, **chacun sur son propre port** — donc **pas de nginx**. Le tunnel
+**Portainer**. **Un conteneur par composant** : `db`, `backend` (API), et **3
+conteneurs front** (player, master, board). Chaque front est servi par un **mini
+serveur Node statique** (`deploy/static-server.js`) — **pas de nginx**. Le tunnel
 Cloudflare (`cloudflared`), géré à part, route chaque sous-domaine vers le port
-correspondant publié sur l'hôte.
+du conteneur correspondant.
 
-| Sous-domaine | Port hôte | Contenu |
-|--------------|-----------|---------|
-| `quizmaster.geekinfo.org` | `4002` | API REST + Socket.IO |
-| `quizmaster-player.geekinfo.org` | `8090` | joueur (player) |
-| `quizmaster-master.geekinfo.org` | `8091` | animateur (master) |
-| `quizmaster-board.geekinfo.org` | `8092` | écran (board) |
-
-> Les ports des fronts sont pilotés par `PLAYER_PORT` / `MASTER_PORT` /
-> `BOARD_PORT` (pré-réglés dans le compose). Le backend ouvre un petit serveur
-> statique Node/Express par port — aucun nginx.
+| Sous-domaine | Port hôte | Conteneur |
+|--------------|-----------|-----------|
+| `quizmaster.geekinfo.org` | `4002` | `quizmaster-backend` (API + Socket.IO) |
+| `quizmaster-player.geekinfo.org` | `8090` | `quizmaster-player` |
+| `quizmaster-master.geekinfo.org` | `8091` | `quizmaster-master` |
+| `quizmaster-board.geekinfo.org` | `8092` | `quizmaster-board` |
 
 ## Vue d'ensemble
 
@@ -28,24 +24,24 @@ correspondant publié sur l'hôte.
              └──────────┬───────────┘
                         │  tunnel chiffré (sortant)
    ┌────────────────────▼───────────────────────────────┐  Serveur Linux + Docker
-   │  ┌───────────────┐  chaque sous-domaine → son port  │
-   │  │  cloudflared  │──┬────┬────┬────┐                 │
-   │  └───────────────┘  │4002│8090│8091│8092             │
-   │                   ┌─▼────▼────▼────▼──┐    ┌──────┐  │
-   │                   │     backend       │───▶│  db  │  │
-   │                   │ API + 3 fronts    │    │  pg  │  │
-   │                   │ (public/player…)  │    └──────┘  │
-   │                   └───────────────────┘              │
-   │                 stack "quizmaster" (db + backend)   │
+   │  ┌───────────────┐  chaque sous-domaine → un conteneur│
+   │  │  cloudflared  │──┬─────┬─────┬─────┐              │
+   │  └───────────────┘  │:4002│:8090│:8091│:8092         │
+   │   ┌──────┐  ┌───────▼──┐ ┌▼─────┐ ┌▼─────┐ ┌▼─────┐  │
+   │   │  db  │◀─│ backend  │ │player│ │master│ │board │  │
+   │   │  pg  │  │  (API)   │ │ web  │ │ web  │ │      │  │
+   │   └──────┘  └──────────┘ └──────┘ └──────┘ └──────┘  │
+   │          stack "quizmaster" (db + backend + 3 fronts)│
    └──────────────────────────────────────────────────────┘
 ```
 
-- **cloudflared** (déjà déployé, hors stack) → route chaque sous-domaine vers son
-  port (`4002` API, `8090` player, `8091` master, `8092` board).
-- **backend** (NestJS) : API + Socket.IO sur `4002`, et un serveur statique
-  (`public/<role>`) par port de front.
+- **cloudflared** (hors stack) → route chaque sous-domaine vers le port du bon
+  conteneur (`4002` API, `8090` player, `8091` master, `8092` board).
+- **backend** (NestJS) : API + Socket.IO sur `4002` (image GHCR).
+- **player / master / board** : conteneurs statiques (Node, mini serveur), fronts
+  construits depuis `apps/*`. Ils appellent l'API via `quizmaster.geekinfo.org`.
 - **db** PostgreSQL, joint en interne (`db:5432`), volume Docker. **Non publié.**
-- **TLS** assuré par Cloudflare ; **WebSocket** supporté nativement.
+- **TLS** par Cloudflare ; **WebSocket** supporté nativement.
 
 ## Prérequis
 
@@ -61,24 +57,24 @@ correspondant publié sur l'hôte.
 ## Étape 1 — Image du backend (+ fronts)
 
 GitHub → **Actions → Build Backend → Run workflow**, cocher **`push_image`**.
-L'image construite (via `deploy/backend-fronts.Dockerfile`) contient le backend
-**et** les 3 fronts, et est poussée sur `ghcr.io/denalexandre/quizmaster-backend:latest`.
+L'image backend est poussée sur `ghcr.io/denalexandre/quizmaster-backend:latest`.
+(Les 3 fronts, eux, sont construits depuis les sources par la stack — voir étape 2.)
 
 > **Visibilité GHCR** : par défaut le *package* est privé. Le plus simple est de
 > le passer en **Public**. Sinon voir *Dépannage → GHCR privé*.
 
-**Alternative sans registre** : remplacer dans le compose
-`image: ghcr.io/...` par
-`build: { context: .., dockerfile: deploy/backend-fronts.Dockerfile }`
-et déployer via la méthode **Repository** de Portainer.
+**Alternative sans registre** : remplacer dans le compose la ligne backend
+`image: ghcr.io/...` par `build: ../backend`.
 
 ---
 
 ## Étape 2 — Déployer la stack dans Portainer
 
 1. **Stacks → Add stack**, nom : `quizmaster`.
-2. **Web editor** : coller le contenu de **`deploy/quizmaster.prod.yml`**.
-   *(La stack est images-only — pas besoin de la méthode Repository.)*
+2. Méthode **Repository** (obligatoire — les 3 fronts se construisent depuis les
+   sources) :
+   - **Repository URL** : l'URL du dépôt Git
+   - **Compose path** : **`deploy/quizmaster.prod.yml`**
    > ⚠️ Ne pas utiliser `docker-compose.yml` (racine) : c'est le compose de **dev**,
    > il publie le port 5432 → erreur *« port 5432 is already allocated »*.
 3. **Environment variables** :
@@ -88,14 +84,12 @@ et déployer via la méthode **Repository** de Portainer.
    | `POSTGRES_USER` | *(optionnel, défaut `quiz`)* |
    | `POSTGRES_DB` | *(optionnel, défaut `quizmaster`)* |
 
-   > Les ports des fronts sont pré-réglés dans le compose
-   > (`PLAYER_PORT=8090` / `MASTER_PORT=8091` / `BOARD_PORT=8092`). Les modifier
-   > là si tu veux d'autres ports.
+   > Les ports des fronts (8090/8091/8092) sont fixés dans le compose et les
+   > Dockerfiles front — les modifier là si besoin.
 4. **Deploy the stack**.
 
-Au démarrage, le backend applique les migrations Prisma, écoute l'API sur `:4002`
-et ouvre un serveur statique par front (`:8090` player, `:8091` master,
-`:8092` board).
+Au démarrage : le backend applique les migrations Prisma et écoute l'API sur
+`:4002` ; chaque conteneur front sert son export sur son port.
 
 ### Vérification locale (sur le serveur)
 ```sh
@@ -162,7 +156,8 @@ volume `quizmaster-db`.
 | Symptôme | Cause probable / solution |
 |----------|---------------------------|
 | **Error 1033 / 502** | cloudflared ne joint pas le backend : vérifier l'URL des public hostnames (`localhost:4002` / `host.docker.internal:4002` / `IP_SERVEUR:4002`) et que `curl http://localhost:4002/health` répond. |
-| **Un front ne répond pas sur son port** | Vérifier que `PLAYER_PORT`/`MASTER_PORT`/`BOARD_PORT` sont définis **et** que ces ports sont publiés (`ports:`), et que le public hostname pointe sur le bon port. Les logs backend affichent `Front "xxx" servi sur :PORT`. |
+| **Un conteneur front ne répond pas** | Vérifier que le conteneur (`quizmaster-player`/`-master`/`-board`) tourne et que son port est publié. Ses logs affichent `Static server sur :PORT (/srv)`. |
+| **Un front ne se construit pas / la stack ne build pas** | Utiliser la méthode **Repository** (les fronts ont un `build:`). Si proxy SSL au build, passer `INSECURE_TLS=0` en build-arg. |
 | **`port is already allocated` (4002/8090/8091/8092)** | Port déjà pris : changer le mapping hôte, ex. `ports: ["9090:8090"]`, et pointer le tunnel sur `:9090`. |
 | **Le temps réel ne marche pas** | WebSocket : public hostname en `HTTP` (pas TCP). Cloudflare gère le WSS. |
 | **`manifest unknown` / pull refusé** | GHCR privé : rendre le package public, **ou** registre `ghcr.io` + PAT (`read:packages`) dans Portainer, **ou** `docker login ghcr.io`. |
@@ -171,8 +166,9 @@ volume `quizmaster-db`.
 ---
 
 ## Fichiers liés
-- `deploy/quizmaster.prod.yml` — la stack (db + backend)
-- `deploy/backend-fronts.Dockerfile` — image prod : backend + 3 fronts statiques
+- `deploy/quizmaster.prod.yml` — la stack (db + backend + 3 fronts)
+- `deploy/static-server.js` — mini serveur statique Node (partagé par les fronts)
+- `deploy/board.Dockerfile`, `deploy/master-web.Dockerfile`, `deploy/player-web.Dockerfile` — images front
 - `deploy/.env.example` — variables d'environnement
-- `.github/workflows/build-backend.yml` — construit/pousse l'image
-- `backend/Dockerfile` — image backend seule (dev)
+- `.github/workflows/build-backend.yml` — construit/pousse l'image backend
+- `backend/Dockerfile` — image backend

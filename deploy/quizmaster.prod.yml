@@ -1,11 +1,14 @@
 # QuizMaster — stack de PRODUCTION pour Portainer
-# db + backend. Le backend sert AUSSI les 3 fronts web en statique, chacun sur
-# son propre port (pas de nginx). Le tunnel Cloudflare, géré à part, route chaque
-# sous-domaine vers le port correspondant publié sur l'hôte :
+# Un conteneur par composant : db + backend (API) + 3 fronts (board/master/player),
+# chaque front servi par un mini serveur Node statique (pas de nginx).
+# Le tunnel Cloudflare, géré à part, route chaque sous-domaine vers le port publié :
 #   quizmaster.geekinfo.org         -> :4002  (API + Socket.IO)
 #   quizmaster-player.geekinfo.org  -> :8090  (joueur)
 #   quizmaster-master.geekinfo.org  -> :8091  (animateur)
 #   quizmaster-board.geekinfo.org   -> :8092  (écran)
+#
+# Les fronts se construisent depuis les sources → déployer via la méthode
+# "Repository" de Portainer (Compose path: deploy/quizmaster.prod.yml).
 #
 # Variables à définir dans Portainer (onglet "Environment variables") :
 #   POSTGRES_PASSWORD   (obligatoire)
@@ -29,9 +32,8 @@ services:
       retries: 10
 
   backend:
-    # Image produite par le workflow GitHub "Build Backend" (push_image = true) :
-    # elle embarque le backend + les 3 fronts statiques.
-    # Alternative sans registre : build: { context: .., dockerfile: deploy/backend-fronts.Dockerfile }
+    # Image produite par le workflow GitHub "Build Backend" (push_image = true).
+    # Alternative sans registre : remplacer par  build: ../backend
     image: ghcr.io/denalexandre/quizmaster-backend:latest
     container_name: quizmaster-backend
     restart: unless-stopped
@@ -40,17 +42,37 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-quiz}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-quizmaster}?schema=public
-      PORT: "4002" # API + Socket.IO
-      # Chaque front sur son propre port (servis par le backend, sans nginx) :
-      PLAYER_PORT: "8090"
-      MASTER_PORT: "8091"
-      BOARD_PORT: "8092"
+      PORT: "4002"
     command: sh -c "npx prisma migrate deploy && npm run start:prod"
     ports:
-      - "4002:4002" # API        → quizmaster.geekinfo.org
-      - "8090:8090" # front joueur → quizmaster-player.geekinfo.org
-      - "8091:8091" # front anim.  → quizmaster-master.geekinfo.org
-      - "8092:8092" # front écran  → quizmaster-board.geekinfo.org
+      - "4002:4002" # API → quizmaster.geekinfo.org
+
+  player-web:
+    build:
+      context: ..
+      dockerfile: deploy/player-web.Dockerfile
+    container_name: quizmaster-player
+    restart: unless-stopped
+    ports:
+      - "8090:8090" # → quizmaster-player.geekinfo.org
+
+  master-web:
+    build:
+      context: ..
+      dockerfile: deploy/master-web.Dockerfile
+    container_name: quizmaster-master
+    restart: unless-stopped
+    ports:
+      - "8091:8091" # → quizmaster-master.geekinfo.org
+
+  board:
+    build:
+      context: ..
+      dockerfile: deploy/board.Dockerfile
+    container_name: quizmaster-board
+    restart: unless-stopped
+    ports:
+      - "8092:8092" # → quizmaster-board.geekinfo.org
 
 volumes:
   quizmaster-db:

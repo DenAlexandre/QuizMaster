@@ -75,11 +75,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push backend image (backend + 3 fronts)
+      - name: Build and push backend image
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: deploy/backend-fronts.Dockerfile
+          context: ./backend
           push: ${{ inputs.push_image }}
           tags: |
             ${{ steps.img.outputs.name }}:${{ inputs.image_tag != '' && inputs.image_tag || format('run-{0}', github.run_number) }}
