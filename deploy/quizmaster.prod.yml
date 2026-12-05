@@ -1,12 +1,11 @@
 # QuizMaster — stack de PRODUCTION pour Portainer
-# db + backend. Le backend sert AUSSI les 3 fronts web en statique, par
-# sous-domaine (pas de nginx). Le tunnel Cloudflare, géré à part, route chaque
-# hostname vers le backend publié sur le port 4002 de l'hôte :
-#   quizmaster.geekinfo.org         -> API + Socket.IO
-#   quizmaster-board.geekinfo.org   -> écran
-#   quizmaster-master.geekinfo.org  -> animateur
-#   quizmaster-player.geekinfo.org  -> joueur
-# (le backend choisit le front selon le Host — variables *_HOST ci-dessous)
+# db + backend. Le backend sert AUSSI les 3 fronts web en statique, chacun sur
+# son propre port (pas de nginx). Le tunnel Cloudflare, géré à part, route chaque
+# sous-domaine vers le port correspondant publié sur l'hôte :
+#   quizmaster.geekinfo.org         -> :4002  (API + Socket.IO)
+#   quizmaster-player.geekinfo.org  -> :8090  (joueur)
+#   quizmaster-master.geekinfo.org  -> :8091  (animateur)
+#   quizmaster-board.geekinfo.org   -> :8092  (écran)
 #
 # Variables à définir dans Portainer (onglet "Environment variables") :
 #   POSTGRES_PASSWORD   (obligatoire)
@@ -41,14 +40,17 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-quiz}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-quizmaster}?schema=public
-      PORT: "4002"
-      # Sous-domaines qui servent chaque front (adapter si besoin) :
-      BOARD_HOST: quizmaster-board.geekinfo.org
-      MASTER_HOST: quizmaster-master.geekinfo.org
-      PLAYER_HOST: quizmaster-player.geekinfo.org
+      PORT: "4002" # API + Socket.IO
+      # Chaque front sur son propre port (servis par le backend, sans nginx) :
+      PLAYER_PORT: "8090"
+      MASTER_PORT: "8091"
+      BOARD_PORT: "8092"
     command: sh -c "npx prisma migrate deploy && npm run start:prod"
     ports:
-      - "4002:4002" # exposé sur l'hôte pour le cloudflared du serveur
+      - "4002:4002" # API        → quizmaster.geekinfo.org
+      - "8090:8090" # front joueur → quizmaster-player.geekinfo.org
+      - "8091:8091" # front anim.  → quizmaster-master.geekinfo.org
+      - "8092:8092" # front écran  → quizmaster-board.geekinfo.org
 
 volumes:
   quizmaster-db:

@@ -1,39 +1,29 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
-import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
-import * as express from 'express';
+import express from 'express';
 import { AppModule } from './app.module';
 
+const publicDir = join(__dirname, '..', 'public');
+
+// Sert un front statique sur son propre port (pas de nginx).
+// Inactif si la variable de port n'est pas définie (ex. en dev).
+function serveFront(dir: string, portEnv?: string) {
+  if (!portEnv) return;
+  const port = parseInt(portEnv, 10);
+  if (!port) return;
+  const server = express();
+  server.use(express.static(join(publicDir, dir)));
+  server.listen(port, '0.0.0.0', () =>
+    console.log(`🖥️  Front "${dir}" servi sur http://localhost:${port}`),
+  );
+}
+
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  app.set('trust proxy', true); // Host/X-Forwarded-Host derrière Cloudflare
+  const app = await NestFactory.create(AppModule);
 
   // CORS ouvert (apps mobiles + fronts web)
   app.enableCors({ origin: true, credentials: true });
-
-  // Fronts statiques servis PAR SOUS-DOMAINE (derrière le tunnel Cloudflare).
-  // Chaque sous-domaine pointe vers ce même backend ; on choisit le dossier
-  // selon le Host. Ex. : quizmaster-player.geekinfo.org -> public/player
-  //   BOARD_HOST / MASTER_HOST / PLAYER_HOST = hostnames publics correspondants.
-  const publicDir = join(__dirname, '..', 'public');
-  const fronts: Array<{ host?: string; dir: string }> = [
-    { host: process.env.BOARD_HOST, dir: 'board' },
-    { host: process.env.MASTER_HOST, dir: 'master' },
-    { host: process.env.PLAYER_HOST, dir: 'player' },
-  ];
-  const byHost = new Map<string, express.RequestHandler>();
-  for (const f of fronts) {
-    if (f.host) {
-      byHost.set(f.host.toLowerCase(), express.static(join(publicDir, f.dir)));
-    }
-  }
-  if (byHost.size > 0) {
-    app.use((req, res, next) => {
-      const handler = byHost.get((req.hostname || '').toLowerCase());
-      return handler ? handler(req, res, next) : next();
-    });
-  }
 
   app.setGlobalPrefix('api', { exclude: ['health'] });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
@@ -41,5 +31,11 @@ async function bootstrap() {
   const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
   await app.listen(port, '0.0.0.0');
   console.log(`🎯 QuizMaster backend sur http://localhost:${port}`);
+
+  // Fronts statiques, chacun sur son port :
+  //   PLAYER_PORT (ex. 8090) / MASTER_PORT (8091) / BOARD_PORT (8092)
+  serveFront('player', process.env.PLAYER_PORT);
+  serveFront('master', process.env.MASTER_PORT);
+  serveFront('board', process.env.BOARD_PORT);
 }
 bootstrap();

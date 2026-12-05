@@ -3,19 +3,20 @@
 Déploiement de QuizMaster sur un serveur Linux, en **Docker**, géré via
 **Portainer**. La stack est minimale : **`db` + `backend`**. Le backend sert à la
 fois l'**API / Socket.IO** et les **3 fronts web** (board, master, player) en
-statique, **choisis selon le sous-domaine** — donc **pas de nginx**. Le tunnel
-Cloudflare (`cloudflared`), géré à part, route **tous** les sous-domaines vers le
-backend publié sur le **port 4002** de l'hôte.
+statique, **chacun sur son propre port** — donc **pas de nginx**. Le tunnel
+Cloudflare (`cloudflared`), géré à part, route chaque sous-domaine vers le port
+correspondant publié sur l'hôte.
 
-| Sous-domaine | Servi par le backend |
-|--------------|----------------------|
-| `quizmaster.geekinfo.org` | API REST + Socket.IO |
-| `quizmaster-board.geekinfo.org` | écran (board) |
-| `quizmaster-master.geekinfo.org` | animateur (master) |
-| `quizmaster-player.geekinfo.org` | joueur (player) |
+| Sous-domaine | Port hôte | Contenu |
+|--------------|-----------|---------|
+| `quizmaster.geekinfo.org` | `4002` | API REST + Socket.IO |
+| `quizmaster-player.geekinfo.org` | `8090` | joueur (player) |
+| `quizmaster-master.geekinfo.org` | `8091` | animateur (master) |
+| `quizmaster-board.geekinfo.org` | `8092` | écran (board) |
 
-> Tous pointent vers le **même** service `backend:4002`. Le backend renvoie le bon
-> front selon le `Host` (variables `BOARD_HOST` / `MASTER_HOST` / `PLAYER_HOST`).
+> Les ports des fronts sont pilotés par `PLAYER_PORT` / `MASTER_PORT` /
+> `BOARD_PORT` (pré-réglés dans le compose). Le backend ouvre un petit serveur
+> statique Node/Express par port — aucun nginx.
 
 ## Vue d'ensemble
 
@@ -27,24 +28,23 @@ backend publié sur le **port 4002** de l'hôte.
              └──────────┬───────────┘
                         │  tunnel chiffré (sortant)
    ┌────────────────────▼───────────────────────────────┐  Serveur Linux + Docker
-   │  ┌───────────────┐   4 sous-domaines → un seul port │
-   │  │  cloudflared  │──────────────┐                   │
-   │  └───────────────┘              │ http://<srv>:4002 │
-   │                        ┌────────▼────────┐  ┌──────┐│
-   │                        │ backend :4002   │─▶│  db  ││
-   │                        │ API + fronts    │  │  pg  ││
-   │                        │ (public/board,  │  └──────┘│
-   │                        │  master,player) │          │
-   │                        └─────────────────┘          │
+   │  ┌───────────────┐  chaque sous-domaine → son port  │
+   │  │  cloudflared  │──┬────┬────┬────┐                 │
+   │  └───────────────┘  │4002│8090│8091│8092             │
+   │                   ┌─▼────▼────▼────▼──┐    ┌──────┐  │
+   │                   │     backend       │───▶│  db  │  │
+   │                   │ API + 3 fronts    │    │  pg  │  │
+   │                   │ (public/player…)  │    └──────┘  │
+   │                   └───────────────────┘              │
    │                 stack "quizmaster" (db + backend)   │
    └──────────────────────────────────────────────────────┘
 ```
 
-- **cloudflared** (déjà déployé, hors stack) → route chaque sous-domaine vers
-  `http://<serveur>:4002`.
-- **backend** (NestJS) écoute sur **4002** : API REST, Socket.IO, et sert les
-  fronts statiques (`public/<role>`) selon le Host.
-- **db** PostgreSQL, joint en interne (`db:5432`), volume Docker. **Aucun port publié.**
+- **cloudflared** (déjà déployé, hors stack) → route chaque sous-domaine vers son
+  port (`4002` API, `8090` player, `8091` master, `8092` board).
+- **backend** (NestJS) : API + Socket.IO sur `4002`, et un serveur statique
+  (`public/<role>`) par port de front.
+- **db** PostgreSQL, joint en interne (`db:5432`), volume Docker. **Non publié.**
 - **TLS** assuré par Cloudflare ; **WebSocket** supporté nativement.
 
 ## Prérequis
@@ -88,39 +88,41 @@ et déployer via la méthode **Repository** de Portainer.
    | `POSTGRES_USER` | *(optionnel, défaut `quiz`)* |
    | `POSTGRES_DB` | *(optionnel, défaut `quizmaster`)* |
 
-   > Les sous-domaines des fronts sont pré-réglés dans le compose
-   > (`BOARD_HOST` / `MASTER_HOST` / `PLAYER_HOST`). Les modifier là si tu utilises
-   > d'autres noms.
+   > Les ports des fronts sont pré-réglés dans le compose
+   > (`PLAYER_PORT=8090` / `MASTER_PORT=8091` / `BOARD_PORT=8092`). Les modifier
+   > là si tu veux d'autres ports.
 4. **Deploy the stack**.
 
-Au démarrage, le backend applique les migrations Prisma puis écoute sur `:4002`.
+Au démarrage, le backend applique les migrations Prisma, écoute l'API sur `:4002`
+et ouvre un serveur statique par front (`:8090` player, `:8091` master,
+`:8092` board).
 
 ### Vérification locale (sur le serveur)
 ```sh
 curl http://localhost:4002/health          # {"status":"ok",...}
-curl http://localhost:4002/api/categories  # [] tant que le seed n'est pas fait
+curl -s http://localhost:8090/ | grep title # <title>QuizMaster Joueur</title>
 ```
 
 ---
 
 ## Étape 3 — Router les sous-domaines via le tunnel
 
-Dans ton tunnel Cloudflare, ajouter **4 public hostnames**, tous vers la **même
-URL** `<serveur>:4002` (selon le mode de ton cloudflared : `localhost:4002`,
-`host.docker.internal:4002`, ou `IP_SERVEUR:4002`) :
+Dans ton tunnel Cloudflare, ajouter **4 public hostnames**, chacun vers **son
+port** (remplacer `<serveur>` selon le mode de ton cloudflared : `localhost`,
+`host.docker.internal`, ou l'IP du serveur) :
 
 | Public hostname | Type | URL (service) |
 |-----------------|------|---------------|
 | `quizmaster.geekinfo.org` | HTTP | `<serveur>:4002` |
-| `quizmaster-board.geekinfo.org` | HTTP | `<serveur>:4002` |
-| `quizmaster-master.geekinfo.org` | HTTP | `<serveur>:4002` |
-| `quizmaster-player.geekinfo.org` | HTTP | `<serveur>:4002` |
+| `quizmaster-player.geekinfo.org` | HTTP | `<serveur>:8090` |
+| `quizmaster-master.geekinfo.org` | HTTP | `<serveur>:8091` |
+| `quizmaster-board.geekinfo.org` | HTTP | `<serveur>:8092` |
 
 *(WebSocket actif par défaut.)* Cloudflare crée les DNS automatiquement.
 
 ### Vérification publique
 - `https://quizmaster.geekinfo.org/health` → `{"status":"ok",...}`
-- `https://quizmaster-board…` / `-master…` / `-player…` → les fronts s'affichent
+- `https://quizmaster-player…` / `-master…` / `-board…` → les fronts s'affichent
 
 ---
 
@@ -160,8 +162,8 @@ volume `quizmaster-db`.
 | Symptôme | Cause probable / solution |
 |----------|---------------------------|
 | **Error 1033 / 502** | cloudflared ne joint pas le backend : vérifier l'URL des public hostnames (`localhost:4002` / `host.docker.internal:4002` / `IP_SERVEUR:4002`) et que `curl http://localhost:4002/health` répond. |
-| **Un sous-domaine de front renvoie l'API (ou 404)** | Le `Host` ne correspond pas : vérifier que `BOARD_HOST`/`MASTER_HOST`/`PLAYER_HOST` = exactement les hostnames publics, et que cloudflared ne réécrit pas le Host. |
-| **`port is already allocated` (4002)** | Autre service sur 4002 : changer le mapping, ex. `ports: ["4012:4002"]`, et pointer le tunnel sur `:4012`. |
+| **Un front ne répond pas sur son port** | Vérifier que `PLAYER_PORT`/`MASTER_PORT`/`BOARD_PORT` sont définis **et** que ces ports sont publiés (`ports:`), et que le public hostname pointe sur le bon port. Les logs backend affichent `Front "xxx" servi sur :PORT`. |
+| **`port is already allocated` (4002/8090/8091/8092)** | Port déjà pris : changer le mapping hôte, ex. `ports: ["9090:8090"]`, et pointer le tunnel sur `:9090`. |
 | **Le temps réel ne marche pas** | WebSocket : public hostname en `HTTP` (pas TCP). Cloudflare gère le WSS. |
 | **`manifest unknown` / pull refusé** | GHCR privé : rendre le package public, **ou** registre `ghcr.io` + PAT (`read:packages`) dans Portainer, **ou** `docker login ghcr.io`. |
 | **`relation ... does not exist`** | Migrations non appliquées : la commande backend contient bien `prisma migrate deploy`. |

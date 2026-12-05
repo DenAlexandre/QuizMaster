@@ -39,5 +39,5 @@ COPY apps/board/ ./public/board/
 COPY --from=master /m/dist ./public/master/
 COPY --from=player /p/dist ./public/player/
 
-EXPOSE 4002
+EXPOSE 4002 8090 8091 8092
 CMD ["npm", "run", "start:prod"]
