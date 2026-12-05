@@ -1,15 +1,17 @@
 {
   "expo": {
-    "name": "master",
-    "slug": "master",
+    "name": "QuizMaster Animateur",
+    "slug": "quizmaster-master",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.denalexandre.quizmaster.master"
     },
     "android": {
+      "package": "com.denalexandre.quizmaster.master",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
