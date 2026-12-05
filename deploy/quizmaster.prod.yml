@@ -1,16 +1,12 @@
 # QuizMaster — stack de PRODUCTION pour Portainer
-# Exposé via un tunnel Cloudflare DÉJÀ présent sur le serveur (service cloudflared
-# partagé, dans une autre stack). Ce stack ne contient donc PAS cloudflared : il
-# attache le backend au réseau Docker du tunnel pour qu'il soit joignable.
+# Contient UNIQUEMENT db + backend. Aucun cloudflared ici : le tunnel Cloudflare
+# est un service géré à part sur le serveur ; il route vers le backend publié sur
+# le port 4002 de l'hôte.
 #
 # Variables à définir dans Portainer (onglet "Environment variables") :
 #   POSTGRES_PASSWORD   (obligatoire)
 #   POSTGRES_USER       (optionnel, défaut: quiz)
 #   POSTGRES_DB         (optionnel, défaut: quizmaster)
-#
-# PRÉREQUIS : le réseau externe du tunnel doit déjà exister (celui auquel le
-# service cloudflared est rattaché). Vérifier son nom avec `docker network ls`
-# et l'adapter dans la section "networks" en bas si besoin.
 
 services:
   db:
@@ -22,8 +18,6 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-quizmaster}
     volumes:
       - quizmaster-db:/var/lib/postgresql/data
-    networks:
-      - internal
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quiz} -d ${POSTGRES_DB:-quizmaster}"]
       interval: 5s
@@ -34,7 +28,7 @@ services:
     # Image produite par le workflow GitHub "Build Backend" (push_image = true).
     # Alternative sans registre : remplacer par  build: ../backend
     image: ghcr.io/denalexandre/quizmaster-backend:latest
-    container_name: quizmaster-backend # nom stable visé par le tunnel
+    container_name: quizmaster-backend
     restart: unless-stopped
     depends_on:
       db:
@@ -44,17 +38,8 @@ services:
       PORT: "4002" # port d'écoute en production
     # Applique les migrations Prisma au démarrage puis lance l'API.
     command: sh -c "npx prisma migrate deploy && npm run start:prod"
-    networks:
-      - internal    # pour joindre la db
-      - cloudflared  # pour être joignable par le tunnel existant
-
-networks:
-  # Réseau privé db <-> backend (créé par la stack).
-  internal:
-  # Réseau PARTAGÉ avec le service cloudflared déjà présent sur le serveur.
-  cloudflared:
-    external: true
-    # name: cloudflared   # décommenter et adapter si le réseau porte un autre nom
+    ports:
+      - "4002:4002" # exposé sur l'hôte pour le cloudflared du serveur
 
 volumes:
   quizmaster-db:

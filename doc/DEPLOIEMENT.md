@@ -1,10 +1,10 @@
 # Déploiement — `quizmaster.geekinfo.org`
 
 Déploiement du backend QuizMaster sur un serveur Linux, en **Docker**, géré via
-**Portainer**, et exposé sur `https://quizmaster.geekinfo.org` grâce au
-**service cloudflared DÉJÀ présent sur le serveur** (tunnel Cloudflare partagé).
-**Pas de reverse proxy, pas de port ouvert** : le backend est simplement rattaché
-au réseau Docker du tunnel, qui route le trafic vers lui.
+**Portainer**. La stack contient **uniquement `db` + `backend`** : le tunnel
+Cloudflare (`cloudflared`) est un **service géré à part** sur le serveur. Il route
+`https://quizmaster.geekinfo.org` vers le backend, publié sur le **port 4002** de
+l'hôte.
 
 ## Vue d'ensemble
 
@@ -17,22 +17,23 @@ au réseau Docker du tunnel, qui route le trafic vers lui.
                         │  tunnel chiffré (sortant)
    ┌────────────────────▼───────────────────────────────┐  Serveur Linux + Docker
    │  ┌───────────────┐                                  │
-   │  │  cloudflared  │  (service existant, autre stack) │
+   │  │  cloudflared  │  (service géré À PART)            │
    │  └───────┬───────┘                                  │
-   │          │  réseau Docker partagé : "cloudflared"   │
+   │          │  http://<serveur>:4002                   │
    │  ┌───────▼────────────┐        ┌──────┐             │
-   │  │ quizmaster-backend │───────▶│  db  │  (réseau    │
-   │  │       :4002        │        │  pg  │   "internal")│
+   │  │ quizmaster-backend │───────▶│  db  │             │
+   │  │  (publié :4002)    │        │  pg  │             │
    │  └────────────────────┘        └──────┘             │
    │        stack "quizmaster" (db + backend)            │
    └──────────────────────────────────────────────────────┘
 ```
 
-- **cloudflared** (déjà déployé) → route `quizmaster.geekinfo.org` vers
-  `http://quizmaster-backend:4002`, résolu via le **réseau Docker partagé**.
-- **backend** (NestJS) sert l'**API REST**, le **Socket.IO** (temps réel) et le
-  client `socket.io.js`. Aucun port publié sur l'hôte.
-- **db** PostgreSQL (réseau privé `internal`), données dans un volume Docker.
+- **cloudflared** (déjà déployé, hors de cette stack) → route
+  `quizmaster.geekinfo.org` vers `http://<serveur>:4002`.
+- **backend** (NestJS) écoute sur **4002**, publié sur l'hôte. Sert l'**API REST**,
+  le **Socket.IO** (temps réel) et le client `socket.io.js`.
+- **db** PostgreSQL, joint en interne par le backend (`db:5432`), données dans un
+  volume Docker. **Aucun port db publié.**
 - **TLS** assuré par Cloudflare au bord → le backend reste en HTTP en interne.
 - **WebSocket** supporté nativement par Cloudflare Tunnel (rien à configurer).
 
@@ -40,9 +41,8 @@ au réseau Docker du tunnel, qui route le trafic vers lui.
 
 - Un serveur Linux avec **Docker** + **Portainer**.
 - Le domaine **`geekinfo.org`** géré dans un compte **Cloudflare** (DNS actif).
-- Un **tunnel Cloudflare + service cloudflared déjà en place** sur le serveur, et
-  le **nom de son réseau Docker** (voir étape 2). C'est à ce réseau que le backend
-  sera rattaché.
+- Un **tunnel Cloudflare + service cloudflared déjà en place** sur le serveur
+  (géré indépendamment de cette stack).
 - L'image backend sur un registre — par défaut
   `ghcr.io/denalexandre/quizmaster-backend:latest`, produite par le workflow
   GitHub **« Build Backend »** (`push_image = true`). Voir *Alternative sans
@@ -60,58 +60,23 @@ Depuis GitHub : onglet **Actions → Build Backend → Run workflow**, cocher
 > le passer en **Public** (GitHub → Packages → quizmaster-backend → Package
 > settings → Change visibility). Sinon, voir *Dépannage → GHCR privé*.
 
-**Alternative sans registre** : dans `deploy/docker-compose.yml`, remplacer la
+**Alternative sans registre** : dans `deploy/quizmaster.prod.yml`, remplacer la
 ligne `image: ghcr.io/...` par `build: ../backend` et déployer la stack via la
 méthode **Repository** de Portainer (le serveur construit l'image depuis le dépôt).
 
 ---
 
-## Étape 2 — Rattacher au tunnel existant
-
-Le service cloudflared est déjà là : on **ajoute juste une route** et on partage
-son réseau Docker.
-
-### 2.1 — Identifier le réseau Docker du tunnel
-Sur le serveur (ou via Portainer → Networks) :
-
-```sh
-docker network ls
-# Nom du/des réseau(x) du conteneur cloudflared :
-docker inspect <conteneur_cloudflared> -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}'
-```
-
-Noter ce nom. Si ce n'est pas `cloudflared`, l'adapter dans
-`deploy/docker-compose.yml` (section `networks`, clé externe) :
-
-```yaml
-networks:
-  cloudflared:
-    external: true
-    name: <nom_reel_du_reseau>   # <- adapter ici
-```
-
-### 2.2 — Ajouter la route publique
-Cloudflare → **Zero Trust → Networks → Tunnels → (ton tunnel) → Public Hostnames
-→ Add a public hostname** :
-- **Subdomain** : `quizmaster`
-- **Domain** : `geekinfo.org`
-- **Type** : `HTTP`
-- **URL** : `quizmaster-backend:4002`  ← nom du conteneur backend + port
-- *(Additional application settings → le WebSocket est actif par défaut.)*
-
-**Save** → Cloudflare crée l'enregistrement DNS `quizmaster.geekinfo.org`.
-
-> Le conteneur cloudflared et `quizmaster-backend` doivent être sur le **même
-> réseau Docker** pour que `quizmaster-backend` soit résolu (c'est le rôle de
-> l'étape 2.1).
-
----
-
-## Étape 3 — Déployer la stack dans Portainer
+## Étape 2 — Déployer la stack dans Portainer
 
 1. **Stacks → Add stack**, nom : `quizmaster`.
-2. **Web editor** : coller le contenu de **`deploy/docker-compose.yml`**
-   (db + backend uniquement — **pas** de cloudflared).
+2. Choisir la source du compose :
+   - **Web editor** : coller le contenu de **`deploy/quizmaster.prod.yml`**
+     (db + backend uniquement).
+   - **Repository** (dépôt Git) : régler impérativement le champ
+     **« Compose path »** sur **`deploy/quizmaster.prod.yml`**.
+     > ⚠️ Ne pas laisser `docker-compose.yml` (racine) : c'est le compose de
+     > **dev**, il publie le port 5432 et provoque l'erreur
+     > *« port 5432 is already allocated »* sur le serveur.
 3. **Environment variables** → ajouter :
    | Variable | Valeur |
    |----------|--------|
@@ -123,10 +88,34 @@ Cloudflare → **Zero Trust → Networks → Tunnels → (ton tunnel) → Public
 Au démarrage, le backend applique automatiquement les migrations Prisma
 (`prisma migrate deploy`) puis écoute sur `:4002`.
 
-### Vérification
+### Vérification locale (sur le serveur)
+```sh
+curl http://localhost:4002/health          # {"status":"ok",...}
+curl http://localhost:4002/api/categories  # [] tant que le seed n'est pas fait
+```
+
+---
+
+## Étape 3 — Router le tunnel existant vers le backend
+
+Dans ton tunnel Cloudflare déjà en place :
+**Zero Trust → Networks → Tunnels → (ton tunnel) → Public Hostnames → Add a
+public hostname** :
+- **Subdomain** : `quizmaster`
+- **Domain** : `geekinfo.org`
+- **Type** : `HTTP`
+- **URL** : `<serveur>:4002` — l'adresse à laquelle le backend est publié, selon
+  comment tourne ton cloudflared :
+  - cloudflared en **réseau host** → `localhost:4002`
+  - cloudflared en **conteneur bridge** → `host.docker.internal:4002`
+    *(ajouter `extra_hosts: ["host.docker.internal:host-gateway"]` au service
+    cloudflared si besoin)*, ou directement l'**IP du serveur** `IP_SERVEUR:4002`
+- *(Additional application settings → le WebSocket est actif par défaut.)*
+
+**Save** → Cloudflare crée l'enregistrement DNS `quizmaster.geekinfo.org`.
+
+### Vérification publique
 - `https://quizmaster.geekinfo.org/health` → `{"status":"ok",...}`
-- `https://quizmaster.geekinfo.org/api/categories` → liste des catégories
-  *(vide tant que le seed n'est pas fait — étape 4)*
 
 ---
 
@@ -178,17 +167,16 @@ Les données (PostgreSQL) sont préservées dans le volume `quizmaster-db`.
 
 | Symptôme | Cause probable / solution |
 |----------|---------------------------|
-| **Error 1033 / 502** sur le domaine | cloudflared ne joint pas le backend : vérifier que `quizmaster-backend` et cloudflared sont sur le **même réseau** (étape 2.1) et que l'URL du public hostname est `quizmaster-backend:4002`. |
-| **`network cloudflared declared as external, but could not be found`** | Le nom du réseau externe ne correspond pas : ajuster `networks.cloudflared.name` dans le compose (voir étape 2.1). |
-| **Le temps réel ne marche pas** (lobby vide) | WebSocket : public hostname en `HTTP` (pas TCP), et `quizmaster-backend:4002` répond. Cloudflare gère le WSS automatiquement. |
+| **Error 1033 / 502** sur le domaine | cloudflared ne joint pas le backend : vérifier l'URL du public hostname (`localhost:4002` / `host.docker.internal:4002` / `IP_SERVEUR:4002` selon le mode) et que `curl http://localhost:4002/health` répond sur le serveur. |
+| **`port is already allocated` (4002)** | Un autre service utilise déjà 4002 : changer le mapping hôte, ex. `ports: ["4012:4002"]`, et pointer le tunnel sur `:4012`. |
+| **Le temps réel ne marche pas** (lobby vide) | WebSocket : public hostname en `HTTP` (pas TCP). Cloudflare gère le WSS automatiquement. |
 | **`manifest unknown` / pull refusé** | GHCR privé : rendre le package public, **ou** ajouter dans Portainer **Registries** un registre `ghcr.io` avec un **PAT** (scope `read:packages`), **ou** `docker login ghcr.io` sur l'hôte. |
 | **`relation ... does not exist`** | Migrations non appliquées : vérifier que la commande backend contient `prisma migrate deploy` (déjà le cas dans la stack). |
-| **`port is already allocated`** | Tu déploies le mauvais compose (celui de dev publie 5432). Utiliser `deploy/docker-compose.yml` qui n'expose aucun port. |
 
 ---
 
 ## Fichiers liés
-- `deploy/docker-compose.yml` — la stack (db + backend ; cloudflared est externe)
+- `deploy/quizmaster.prod.yml` — la stack (db + backend ; pas de cloudflared)
 - `deploy/.env.example` — variables d'environnement
 - `.github/workflows/build-backend.yml` — construit/pousse l'image backend
 - `backend/Dockerfile` — image du backend
