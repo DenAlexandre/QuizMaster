@@ -30,7 +30,7 @@ export default function App() {
       {state.status === 'QUESTION' && !state.answered ? (
         <QuestionScreen state={state} onSubmit={submitAnswer} />
       ) : state.status === 'QUESTION' && state.answered ? (
-        <WaitScreen title="Réponse envoyée ✅" subtitle="En attente des autres joueurs…" />
+        <AnsweredScreen state={state} />
       ) : state.status === 'REVEAL' ? (
         <RevealScreen state={state} />
       ) : state.status === 'PODIUM' ? (
@@ -284,13 +284,21 @@ function QuestionScreen({
   );
 }
 
-// ───────────────────────── Wait ─────────────────────────
+// ───────────────── Réponse envoyée (chrono jusqu'à la fin) ─────────────────
 
-function WaitScreen({ title, subtitle }: { title: string; subtitle: string }) {
+function AnsweredScreen({ state }: { state: ReturnType<typeof useGame>['state'] }) {
+  const urgent = state.remainingSec <= 3;
   return (
     <View style={styles.centerWrap}>
-      <Text style={styles.h1}>{title}</Text>
-      <Text style={styles.muted}>{subtitle}</Text>
+      <Text style={styles.h1}>Réponse envoyée ✅</Text>
+      <View style={[styles.timerBig, urgent && styles.timerUrgent]}>
+        <Text style={[styles.timerBigText, urgent && { color: theme.bad }]}>
+          {state.remainingSec}
+        </Text>
+      </View>
+      <Text style={styles.muted}>
+        {state.answerLocked ? 'Temps écoulé !' : 'Fin du temps en cours…'}
+      </Text>
     </View>
   );
 }
@@ -301,9 +309,47 @@ function RevealScreen({ state }: { state: ReturnType<typeof useGame>['state'] })
   const me = state.reveal?.leaderboard.find((p) => p.id === state.playerId);
   const rank =
     (state.reveal?.leaderboard.findIndex((p) => p.id === state.playerId) ?? -1) + 1;
+
+  const correctIds = state.reveal?.correctAnswerIds ?? [];
+  const correctAnswers = (state.question?.answers ?? []).filter((a) =>
+    correctIds.includes(a.id),
+  );
+  const answered = state.lastAnswerIds.length > 0;
+  const mine = [...state.lastAnswerIds].sort();
+  const sol = [...correctIds].sort();
+  const isCorrect =
+    answered && mine.length === sol.length && mine.every((id, i) => id === sol[i]);
+  const plural = correctAnswers.length > 1;
+
   return (
-    <View style={styles.centerWrap}>
+    <ScrollView contentContainerStyle={styles.centerWrap}>
       <Text style={styles.h1}>Résultats</Text>
+
+      <Text
+        style={[
+          styles.verdict,
+          { color: !answered ? theme.muted : isCorrect ? theme.good : theme.bad },
+        ]}
+      >
+        {!answered ? '⏱️ Pas de réponse' : isCorrect ? '✅ Bonne réponse !' : '❌ Raté'}
+      </Text>
+
+      <Text style={styles.label}>
+        Bonne{plural ? 's' : ''} réponse{plural ? 's' : ''} :
+      </Text>
+      <View style={{ gap: 8, width: '100%' }}>
+        {correctAnswers.map((a) => (
+          <View
+            key={a.id}
+            style={[styles.solAns, { backgroundColor: theme.answerColors[a.position % 6] }]}
+          >
+            <Text style={styles.answerSym}>{theme.answerSymbols[a.position % 6]}</Text>
+            <Text style={styles.answerText}>{a.text}</Text>
+            <Text style={styles.answerCheck}>✓</Text>
+          </View>
+        ))}
+      </View>
+
       {state.lastPowerHit && (
         <Text style={styles.hit}>
           ⚡ {state.lastPowerHit.byNickname} t’a utilisé un pouvoir !
@@ -314,7 +360,7 @@ function RevealScreen({ state }: { state: ReturnType<typeof useGame>['state'] })
         <Text style={styles.muted}>points {rank > 0 ? `· #${rank}` : ''}</Text>
       </View>
       <Text style={styles.muted}>En attente de la suite…</Text>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -453,6 +499,26 @@ const styles = StyleSheet.create({
   },
   timerUrgent: { borderColor: theme.bad },
   timerText: { color: theme.text, fontWeight: '900', fontSize: 22 },
+  timerBig: {
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    borderWidth: 8,
+    borderColor: theme.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 16,
+  },
+  timerBigText: { color: theme.text, fontWeight: '900', fontSize: 64 },
+  verdict: { fontSize: 24, fontWeight: '900', marginVertical: 4 },
+  solAns: {
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 12,
+  },
   question: { color: theme.text, fontSize: 22, fontWeight: '800', marginVertical: 8 },
   answerGrid: { flex: 1, gap: 12, marginTop: 8 },
   answerBtn: {

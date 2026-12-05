@@ -90,6 +90,18 @@ function renderTimer(sec) {
 }
 
 function renderReveal(r) {
+  // Bannière : la/les bonne(s) réponse(s) en grand
+  const correctAnswers = lastAnswers.filter((a) => r.correctAnswerIds.includes(a.id));
+  const plural = correctAnswers.length > 1;
+  $('reveal-solution').innerHTML =
+    `<span class="sol-label">✅ Bonne${plural ? 's' : ''} réponse${plural ? 's' : ''}</span>` +
+    correctAnswers
+      .map(
+        (a) =>
+          `<span class="sol-item a${a.position}">${SYMBOLS[a.position] || '?'} ${escapeHtml(a.text)}</span>`,
+      )
+      .join('');
+
   $('reveal-answers').innerHTML = lastAnswers
     .map((a) => {
       const correct = r.correctAnswerIds.includes(a.id);

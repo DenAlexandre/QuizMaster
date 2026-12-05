@@ -12,6 +12,7 @@ export interface GameState {
   remainingSec: number;
   answerLocked: boolean;
   answered: boolean;
+  lastAnswerIds: string[];
   reveal: RevealView | null;
   lastPowerHit: { type: PowerType; byNickname: string } | null;
   chosenPower: PowerType | null;
@@ -27,6 +28,7 @@ const initial: GameState = {
   remainingSec: 0,
   answerLocked: false,
   answered: false,
+  lastAnswerIds: [],
   reveal: null,
   lastPowerHit: null,
   chosenPower: null,
@@ -77,6 +79,7 @@ export function useGame() {
           remainingSec: q.effectiveTimeSec ?? q.timeLimitSec,
           answerLocked: false,
           answered: false,
+          lastAnswerIds: [],
           reveal: null,
           lastPowerHit: null,
         }),
@@ -122,7 +125,7 @@ export function useGame() {
         playerId: state.playerId,
         answerIds,
       });
-      patch({ answered: true });
+      patch({ answered: true, lastAnswerIds: answerIds });
     },
     [state.playerId],
   );
