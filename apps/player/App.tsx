@@ -12,7 +12,9 @@ import { useGame } from './src/useGame';
 import { theme } from './src/theme';
 import { POWERS, PowerType, PublicPlayer } from './src/types';
 
-const DEFAULT_URL = 'http://localhost:3000';
+// IP LAN de la machine qui héberge le backend (pour l'accès depuis un téléphone).
+// En web/local, remplace par http://localhost:3000.
+const DEFAULT_URL = 'http://192.168.1.89:3000';
 const AVATARS = ['🙂', '😎', '🦊', '🐸', '🦄', '🐙', '🤖', '👽', '🐼', '🦁'];
 
 export default function App() {

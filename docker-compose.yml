@@ -18,7 +18,12 @@ services:
       retries: 10
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        # Réseau d'entreprise (interception SSL) : désactive la vérif TLS au build.
+        # Mettre "" (vide) pour un build sécurisé hors proxy.
+        INSECURE_TLS: "0"
     container_name: quizmaster-backend
     restart: unless-stopped
     depends_on:
